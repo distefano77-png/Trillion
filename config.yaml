@@ -1,0 +1,42 @@
+# ---------------------------------------------------------------- identity
+assistant_name: "Trillion"
+wake_word_phrase: "Hey Jarvis"
+
+# ---------------------------------------------------------------- wake word
+# openWakeWord ships a pretrained "hey_jarvis" model — perfect fit.
+wake_word_model: "hey_jarvis"
+wake_word_threshold: 0.5      # raise to 0.6-0.7 if it triggers too easily
+
+# ---------------------------------------------------------------- ears (local)
+whisper_model: "distil-large-v3"   # near large-v3 quality, ~2x faster on the 4090
+language: null                     # null = autodetect (English / Italian / German)
+
+# ---------------------------------------------------------------- brain (cloud)
+router_model: "claude-haiku-4-5-20251001"      # classifies + updates profile (cheap/fast)
+fast_model:   "claude-sonnet-4-6"              # everyday conversation
+deep_model:   "claude-opus-4-8"                # analysis, drafting, planning
+chatgpt_model: "gpt-4o"                        # fast queries / general chat
+gemini_model: "gemini-2.0-pro"                 # massive documents / summaries
+ollama_model: "llama3.1"                     # local model (e.g. llama3.1, qwen2.5)
+ollama_url: "http://localhost:11434"           # local Ollama endpoint
+max_history_turns: 12
+
+# ---------------------------------------------------------------- extra keys (optional)
+# Fall back to OS environment variables if left null
+openai_api_key: null
+gemini_api_key: null
+
+# ---------------------------------------------------------------- mouth (cloud)
+# Create a voice at elevenlabs.io and paste its ID here.
+# Browse voices: https://elevenlabs.io/voice-library
+elevenlabs_voice_id: "EXAVITQu4vr4xnSDxMaL"
+elevenlabs_model: "eleven_flash_v2_5"      # lowest latency tier
+
+# Override the default Windows audio output device index (set to integer index if needed, e.g. 21 or 22)
+sounddevice_output_device: null
+
+# ---------------------------------------------------------------- google search (optional)
+# Get a key: https://developers.google.com/custom-search/v1/overview
+# Create a Custom Search Engine (CSE): https://programmablesearchengine.google.com/
+google_api_key: null
+google_cse_id: null

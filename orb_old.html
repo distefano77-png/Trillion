@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trillion</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body {
+    margin: 0; height: 100%; width: 100%;
+    background: #05070d;
+    overflow: hidden;
+    -webkit-user-select: none; user-select: none;
+    cursor: default;
+    font-family: "Segoe UI", system-ui, sans-serif;
+  }
+  /* the whole page is draggable (pywebview easy_drag also handles this) */
+  body { -webkit-app-region: drag; }
+  #wrap { position: fixed; inset: 0; display: grid; place-items: center; }
+  canvas { display: block; }
+  #label {
+    position: fixed; bottom: 14px; left: 0; right: 0;
+    text-align: center;
+    font-size: 11px; letter-spacing: 3px; text-transform: uppercase;
+    color: rgba(180, 210, 235, 0.45);
+    font-weight: 500;
+    transition: color .4s ease;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="wrap"><canvas id="c"></canvas></div>
+  <div id="label">connecting</div>
+
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const labelEl = document.getElementById("label");
+
+let DPR = Math.max(1, window.devicePixelRatio || 1);
+let W = 0, H = 0, CX = 0, CY = 0, R = 0;
+
+function resize() {
+  const size = Math.min(window.innerWidth, window.innerHeight);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W * DPR; canvas.height = H * DPR;
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  CX = W / 2; CY = H / 2;
+  R = size * 0.22;               // base orb radius
+}
+window.addEventListener("resize", resize);
+resize();
+
+// ---- state model -------------------------------------------------------
+// Each visual parameter has a current value that eases toward a target set
+// by the assistant's state. This keeps transitions smooth, never jumpy.
+const STATES = {
+  loading:   { glow: 0.35, core: 0.80, hue: 280, sat: 55, speed: 0.15, ampl: 0.0, label: "waking" },
+  idle:      { glow: 0.60, core: 0.95, hue: 275, sat: 75, speed: 0.40, ampl: 0.0, label: "listening for you" },
+  listening: { glow: 1.00, core: 1.05, hue: 190, sat: 95, speed: 0.85, ampl: 0.0, label: "listening" },
+  thinking:  { glow: 0.90, core: 1.00, hue: 270, sat: 85, speed: 2.20, ampl: 0.0, label: "thinking" },
+  speaking:  { glow: 1.00, core: 1.05, hue: 295, sat: 90, speed: 0.75, ampl: 1.0, label: "speaking" },
+};
+
+let target = STATES.loading;
+const cur = { glow: 0.3, core: 0.8, hue: 280, sat: 55, speed: 0.15, ampl: 0.0 };
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+// ripples emitted on listening onset and while speaking
+const ripples = [];
+let lastState = "loading";
+function onEnterState(name) {
+  if (name === "listening") ripples.push({ r: R * 0.8, life: 1 });
+}
+
+// ---- fetch state from the assistant -----------------------------------
+async function poll() {
+  try {
+    const res = await fetch("/state", { cache: "no-store" });
+    const data = await res.json();
+    const name = (data && data.state) || "idle";
+    if (STATES[name]) {
+      if (name !== lastState) { onEnterState(name); lastState = name; }
+      target = STATES[name];
+      labelEl.textContent = target.label;
+    }
+  } catch (e) {
+    // server not up yet — stay in the calm loading glow and keep trying
+    target = STATES.loading;
+    labelEl.textContent = "connecting";
+  }
+}
+setInterval(poll, 150);
+poll();
+
+// ---- speaking amplitude (simulated, organic) --------------------------
+// Layered sine waves + gentle noise give a natural "voice" motion without
+// needing the raw audio signal piped across from Python.
+function speakEnergy(t) {
+  const a = Math.sin(t * 6.1) * 0.5 + 0.5;
+  const b = Math.sin(t * 9.7 + 1.3) * 0.5 + 0.5;
+  const c = Math.sin(t * 15.3 + 2.1) * 0.5 + 0.5;
+  return (a * 0.55 + b * 0.30 + c * 0.15);
+}
+
+// ---- 3D particle setup ------------------------------------------------
+const numNodes = 135;
+const nodes = [];
+for (let i = 0; i < numNodes; i++) {
+  // Generate random points uniformly distributed on a sphere
+  const theta = Math.random() * Math.PI * 2;
+  const phi = Math.acos((Math.random() * 2) - 1);
+  const x = Math.sin(phi) * Math.cos(theta);
+  const y = Math.sin(phi) * Math.sin(theta);
+  const z = Math.cos(phi);
+  
+  nodes.push({
+    x: x, y: y, z: z,
+    baseX: x, baseY: y, baseZ: z,
+    phase: Math.random() * Math.PI * 2,
+    isFlare: Math.random() < 0.12, // 12% are larger flare nodes
+    vibrateSpeed: 8 + Math.random() * 8,
+    // current projected values (re-evaluated each frame)
+    rx: 0, ry: 0, rz: 0,
+    px: 0, py: 0, persp: 1
+  });
+}
+
+// Connections based on proximity
+const connections = [];
+const maxDist = 0.38; // 3D distance threshold on unit sphere
+for (let i = 0; i < numNodes; i++) {
+  for (let j = i + 1; j < numNodes; j++) {
+    const dx = nodes[i].baseX - nodes[j].baseX;
+    const dy = nodes[i].baseY - nodes[j].baseY;
+    const dz = nodes[i].baseZ - nodes[j].baseZ;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d < maxDist) {
+      connections.push({ a: i, b: j, dist: d });
+    }
+  }
+}
+
+const pulses = [];
+const sparks = [];
+let angleX = 0;
+let angleY = 0;
+let angleZ = 0;
+
+let t0 = performance.now();
+
+function frame(now) {
+  // Safe execution checks: skip the frame if window size or radius is 0
+  if (R <= 0 || isNaN(R)) {
+    requestAnimationFrame(frame);
+    return;
+  }
+
+  const currentNow = now || performance.now();
+  const t = currentNow / 1000;
+  const dt = Math.min(0.05, (currentNow - t0) / 1000); t0 = currentNow;
+
+  // ease every parameter toward its target
+  const k = 1 - Math.pow(0.001, dt);        // frame-rate independent smoothing
+  cur.glow  = lerp(cur.glow,  target.glow,  k);
+  cur.core  = lerp(cur.core,  target.core,  k);
+  cur.hue   = lerp(cur.hue,   target.hue,   k);
+  cur.sat   = lerp(cur.sat,   target.sat,   k);
+  cur.speed = lerp(cur.speed, target.speed, k);
+  cur.ampl  = lerp(cur.ampl,  target.ampl,  k * 0.6);
+
+  // Clear background
+  ctx.fillStyle = "#05070d";
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle background vignette tinted with current color
+  const bg = ctx.createRadialGradient(CX, CY, 0, CX, CY, Math.max(W, H) * 0.7);
+  bg.addColorStop(0, `hsla(${cur.hue}, ${cur.sat}%, 20%, ${0.12 * cur.glow})`);
+  bg.addColorStop(1, "rgba(5,7,13,0)");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const hue = cur.hue, sat = cur.sat;
+  let energy = 0;
+  if (cur.ampl > 0.01) {
+    energy = speakEnergy(t) * cur.ampl;
+  }
+
+  // --- expanding ripples (listening onset + speaking waves) ---
+  if (target === STATES.speaking && Math.random() < 0.05) {
+    ripples.push({ r: R * 0.9, life: 1 });
+  }
+  for (let i = ripples.length - 1; i >= 0; i--) {
+    const rp = ripples[i];
+    rp.r += (50 + 100 * cur.glow) * dt;
+    rp.life -= dt * 1.0;
+    if (rp.life <= 0) { ripples.splice(i, 1); continue; }
+    ctx.beginPath();
+    ctx.arc(CX, CY, rp.r, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(${hue}, ${sat}%, 65%, ${0.22 * rp.life})`;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+  }
+
+  // Update rotation angles dynamically based on speed
+  angleY += cur.speed * dt * 0.25;
+  angleX += cur.speed * dt * 0.12;
+  angleZ += cur.speed * dt * 0.06;
+
+  // Camera settings
+  const cameraDist = Math.max(10, R * 4.5);
+
+  // 1. Calculate rotated & projected coordinates for all nodes
+  for (let i = 0; i < numNodes; i++) {
+    const n = nodes[i];
+    
+    // Rotate Y
+    let x1 = n.baseX * Math.cos(angleY) - n.baseZ * Math.sin(angleY);
+    let z1 = n.baseX * Math.sin(angleY) + n.baseZ * Math.cos(angleY);
+
+    // Rotate X
+    let y2 = n.baseY * Math.cos(angleX) - z1 * Math.sin(angleX);
+    let z2 = n.baseY * Math.sin(angleX) + z1 * Math.cos(angleX);
+
+    // Rotate Z
+    let x3 = x1 * Math.cos(angleZ) - y2 * Math.sin(angleZ);
+    let y3 = x1 * Math.sin(angleZ) + y2 * Math.cos(angleZ);
+
+    // Breathing & speaking vibration displacement
+    const breathe = 1.0 + Math.sin(t * 1.4 + n.phase) * 0.035 * cur.glow;
+    let vib = 0;
+    if (cur.ampl > 0.01) {
+      vib = Math.sin(t * n.vibrateSpeed) * 0.02 * cur.ampl;
+    }
+    const currentR = Math.max(1, R * cur.core * (breathe + vib));
+
+    n.rx = x3 * currentR;
+    n.ry = y3 * currentR;
+    n.rz = z2 * currentR;
+
+    // Perspective projection with division safety
+    const denom = cameraDist - n.rz;
+    const perspective = cameraDist / (Math.abs(denom) < 0.1 ? 0.1 : denom);
+    n.px = CX + n.rx * perspective;
+    n.py = CY + n.ry * perspective;
+    n.persp = perspective;
+  }
+
+  // Update pulses (in thinking state)
+  if (target === STATES.thinking && Math.random() < 0.22 && pulses.length < 35) {
+    const conn = connections[Math.floor(Math.random() * connections.length)];
+    pulses.push({
+      conn: conn,
+      progress: 0,
+      speed: 1.6 + Math.random() * 2.2,
+      dir: Math.random() < 0.5 ? 1 : -1
+    });
+  }
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    const p = pulses[i];
+    p.progress += p.speed * dt;
+    if (p.progress >= 1) { pulses.splice(i, 1); }
+  }
+
+  // Update sparks (in speaking state)
+  if (target === STATES.speaking && Math.random() < 0.35 * energy) {
+    const node = nodes[Math.floor(Math.random() * nodes.length)];
+    sparks.push({
+      x: node.rx, y: node.ry, z: node.rz,
+      vx: node.rx * (0.6 + Math.random() * 1.2),
+      vy: node.ry * (0.6 + Math.random() * 1.2),
+      vz: node.rz * (0.6 + Math.random() * 1.2) + (Math.random() - 0.5) * 20,
+      life: 1.0,
+      decay: 0.8 + Math.random() * 1.2
+    });
+  }
+  for (let i = sparks.length - 1; i >= 0; i--) {
+    const s = sparks[i];
+    s.x += s.vx * dt;
+    s.y += s.vy * dt;
+    s.z += s.vz * dt;
+    s.life -= s.decay * dt;
+    if (s.life <= 0) { sparks.splice(i, 1); }
+  }
+
+  // Draw layers (back-to-front separation using z = 0)
+  
+  // LAYER 1: Back connections (avgZ < 0)
+  drawConnections(false);
+
+  // LAYER 2: Back nodes (rz < 0)
+  drawNodes(false);
+
+  // LAYER 3: Back sparks (z < 0)
+  drawSparks(false);
+
+  // LAYER 3.5: Back pulses (pz < 0)
+  drawPulses(false);
+
+  // LAYER 4: Glowing Core
+  drawCore(energy, t);
+
+  // LAYER 5: Front connections (avgZ >= 0)
+  drawConnections(true);
+
+  // LAYER 6: Front nodes (rz >= 0)
+  drawNodes(true);
+
+  // LAYER 7: Front sparks (z >= 0)
+  drawSparks(true);
+
+  // LAYER 8: Front pulses (pz >= 0)
+  drawPulses(true);
+
+  // Update label text color matching the current state's color
+  labelEl.style.color = `hsla(${hue}, ${Math.min(80, sat)}%, 72%, ${0.35 + 0.4 * cur.glow})`;
+
+  requestAnimationFrame(frame);
+}
+
+function drawConnections(frontSide) {
+  ctx.lineWidth = 0.8;
+  for (let i = 0; i < connections.length; i++) {
+    const conn = connections[i];
+    const nA = nodes[conn.a];
+    const nB = nodes[conn.b];
+    const avgZ = (nA.rz + nB.rz) / 2;
+
+    // Filter connections based on whether we are drawing front or back
+    if (frontSide ? (avgZ < 0) : (avgZ >= 0)) continue;
+
+    const currentR = Math.max(1, R * cur.core);
+    const depthFactor = Math.max(0, Math.min(1, (avgZ + currentR) / (2 * currentR)));
+    const lengthFactor = Math.max(0, 1 - conn.dist / maxDist);
+    const opacity = (0.04 + 0.32 * depthFactor) * cur.glow * lengthFactor;
+
+    if (opacity <= 0.01) continue;
+
+    ctx.beginPath();
+    ctx.moveTo(nA.px, nA.py);
+    ctx.lineTo(nB.px, nB.py);
+    
+    const l = 45 + 25 * depthFactor;
+    ctx.strokeStyle = `hsla(${cur.hue}, ${cur.sat}%, ${l}%, ${opacity})`;
+    ctx.stroke();
+  }
+}
+
+function drawNodes(frontSide) {
+  for (let i = 0; i < numNodes; i++) {
+    const n = nodes[i];
+    if (frontSide ? (n.rz < 0) : (n.rz >= 0)) continue;
+
+    const currentR = Math.max(1, R * cur.core);
+    const depthFactor = Math.max(0, Math.min(1, (n.rz + currentR) / (2 * currentR)));
+    const opacity = (0.2 + 0.8 * depthFactor) * cur.glow;
+    const size = (n.isFlare ? 3.0 : 1.2) * n.persp;
+
+    if (opacity <= 0.01) continue;
+
+    // Flare glow layer (renders behind the node point)
+    if (n.isFlare) {
+      const glowRad = Math.max(1, size * (2.5 + 4.5 * cur.glow));
+      const flareGlow = ctx.createRadialGradient(n.px, n.py, size * 0.2, n.px, n.py, glowRad);
+      flareGlow.addColorStop(0, `hsla(${cur.hue - 15}, 100%, 80%, ${opacity * 0.4})`);
+      flareGlow.addColorStop(0.3, `hsla(${cur.hue}, 100%, 65%, ${opacity * 0.15})`);
+      flareGlow.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = flareGlow;
+      ctx.beginPath();
+      ctx.arc(n.px, n.py, glowRad, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Flare star highlight (cross lines)
+      ctx.strokeStyle = `hsla(${cur.hue - 10}, 100%, 90%, ${opacity * 0.8})`;
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      ctx.moveTo(n.px - glowRad * 0.5, n.py);
+      ctx.lineTo(n.px + glowRad * 0.5, n.py);
+      ctx.moveTo(n.px, n.py - glowRad * 0.5);
+      ctx.lineTo(n.px, n.py + glowRad * 0.5);
+      ctx.stroke();
+    }
+
+    // Core point
+    ctx.beginPath();
+    ctx.arc(n.px, n.py, size, 0, Math.PI * 2);
+    ctx.fillStyle = n.isFlare 
+      ? `hsla(${cur.hue - 20}, 100%, 96%, ${opacity})`
+      : `hsla(${cur.hue + 10}, 85%, 80%, ${opacity})`;
+    ctx.fill();
+  }
+}
+
+function drawSparks(frontSide) {
+  const cameraDist = Math.max(10, R * 4.5);
+  for (let i = 0; i < sparks.length; i++) {
+    const s = sparks[i];
+    if (frontSide ? (s.z < 0) : (s.z >= 0)) continue;
+
+    // Safety check: skip sparks that are too close or behind camera
+    const denom = cameraDist - s.z;
+    if (denom <= R) continue;
+
+    const perspective = cameraDist / denom;
+    const px = CX + s.x * perspective;
+    const py = CY + s.y * perspective;
+    const size = Math.max(0.1, (1.0 + s.life * 1.5) * perspective);
+    const opacity = s.life * 0.8 * cur.glow;
+
+    ctx.beginPath();
+    ctx.arc(px, py, size, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${cur.hue - 15}, 100%, 90%, ${opacity})`;
+    ctx.fill();
+
+    // Spark halo glow
+    const glowRad = Math.max(1, size * 4);
+    const flare = ctx.createRadialGradient(px, py, size * 0.2, px, py, glowRad);
+    flare.addColorStop(0, `hsla(${cur.hue - 20}, 100%, 75%, ${opacity * 0.3})`);
+    flare.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = flare;
+    ctx.beginPath();
+    ctx.arc(px, py, glowRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawCore(energy, t) {
+  // A glowing central plasma core
+  const coreR = Math.max(1, R * 0.44 * cur.core * (1.0 + Math.sin(t * 2.5) * 0.035 + energy * 0.12));
+
+  // Large diffuse glow
+  const outerGlow = ctx.createRadialGradient(CX, CY, 0, CX, CY, coreR * 2.8);
+  outerGlow.addColorStop(0, `hsla(${cur.hue}, ${cur.sat}%, 55%, ${0.45 * cur.glow})`);
+  outerGlow.addColorStop(0.4, `hsla(${cur.hue + 15}, ${cur.sat}%, 45%, ${0.18 * cur.glow})`);
+  outerGlow.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = outerGlow;
+  ctx.beginPath();
+  ctx.arc(CX, CY, coreR * 2.8, 0, Math.PI * 2);
+  ctx.fill();
+
+  // White-hot plasma core
+  const innerCore = ctx.createRadialGradient(
+    CX - coreR * 0.1, CY - coreR * 0.1, coreR * 0.05,
+    CX, CY, coreR
+  );
+  innerCore.addColorStop(0, `hsla(${cur.hue - 25}, 100%, 97%, ${0.98 * cur.glow})`);
+  innerCore.addColorStop(0.3, `hsla(${cur.hue - 10}, 100%, 82%, ${0.90 * cur.glow})`);
+  innerCore.addColorStop(0.7, `hsla(${cur.hue + 10}, ${cur.sat}%, 52%, ${0.60 * cur.glow})`);
+  innerCore.addColorStop(1, "rgba(0,0,0,0)");
+  
+  ctx.fillStyle = innerCore;
+  ctx.beginPath();
+  ctx.arc(CX, CY, coreR, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawPulses(frontSide) {
+  for (let i = 0; i < pulses.length; i++) {
+    const p = pulses[i];
+    const nStart = p.dir === 1 ? nodes[p.conn.a] : nodes[p.conn.b];
+    const nEnd = p.dir === 1 ? nodes[p.conn.b] : nodes[p.conn.a];
+
+    // Lerp z first to check front/back
+    const pz = lerp(nStart.rz, nEnd.rz, p.progress);
+    if (frontSide ? (pz < 0) : (pz >= 0)) continue;
+
+    // Lerp other coordinates
+    const px = lerp(nStart.px, nEnd.px, p.progress);
+    const py = lerp(nStart.py, nEnd.py, p.progress);
+    const persp = lerp(nStart.persp, nEnd.persp, p.progress);
+
+    const size = Math.max(0.1, 2.0 * persp);
+    const currentR = Math.max(1, R * cur.core);
+    const depthFactor = Math.max(0, Math.min(1, (pz + currentR) / (2 * currentR)));
+    const opacity = (0.3 + 0.7 * depthFactor) * cur.glow;
+
+    // Pulse core
+    ctx.beginPath();
+    ctx.arc(px, py, size, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${cur.hue - 30}, 100%, 96%, ${opacity})`;
+    ctx.fill();
+
+    // Pulse glow
+    const glowRad = Math.max(1, size * 4);
+    const pulseGlow = ctx.createRadialGradient(px, py, size * 0.2, px, py, glowRad);
+    pulseGlow.addColorStop(0, `hsla(${cur.hue - 20}, 100%, 75%, ${opacity * 0.4})`);
+    pulseGlow.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = pulseGlow;
+    ctx.beginPath();
+    ctx.arc(px, py, glowRad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// Start the animation loop
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

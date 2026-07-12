@@ -1,0 +1,6 @@
+{
+  "hello world that prince": {
+    "description": "A greeting skill that says hello to Ivan",
+    "file": "skills\\hello world that prince.py"
+  }
+}
