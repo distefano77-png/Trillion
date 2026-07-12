@@ -175,7 +175,16 @@ class Brain:
             self.gemini_client = genai
         else:
             self.gemini_client = None
-
+        # Nvidia Build Setup
+        self.nvidia_key = cfg.get("nvidia_api_key") or os.environ.get("NVIDIA_API_KEY")
+        self.nvidia_model = cfg.get("nvidia_model", "meta/llama-3.1-70b-instruct")
+        if openai and self.nvidia_key:
+            self.nvidia_client = openai.OpenAI(
+                api_key=self.nvidia_key,
+                base_url="https://integrate.api.nvidia.com/v1"
+            )
+        else:
+            self.nvidia_client = None
         # Ollama Setup
         self.ollama_model = cfg.get("ollama_model", "llama3.1")
         self.ollama_url = cfg.get("ollama_url", "http://localhost:11434")
@@ -245,7 +254,7 @@ class Brain:
                     "Classify the user's voice assistant utterance. Response must be a raw JSON object with the following fields:\n"
                     "{\n"
                     "  \"route\": \"SIMPLE\" or \"DEEP\" or \"MASSIVE_DOC\",\n"
-                    "  \"provider\": \"OLLAMA\" or \"CHATGPT\" or \"CLAUDE\" or \"GEMINI\",\n"
+                    "  \"provider\": \"OLLAMA\" or \"CHATGPT\" or \"CLAUDE\" or \"GEMINI\" or \"NVIDIA\",\n"
                     "  \"search_needed\": true if the request requires real-time information, news, current events, or general web lookup, otherwise false,\n"
                     "  \"search_query\": a clean, keyword-optimized search query if search_needed is true, otherwise null,\n"
                     "  \"weather_city\": the name of the city if the user is asking about the weather (use 'auto' if they ask for their local/current weather without naming a city), otherwise null,\n"
@@ -286,7 +295,8 @@ class Brain:
                     "   - Timer Management: 'timer_list' or 'timer_cancel:timer_identifier'\n"
                     "   - Clipboard: 'clip_read' or 'clip_write:text'\n"
                     "   - Music Play: 'play_song:song_name'\n"
-                    "8. Set 'provider' to 'OLLAMA' for standard everyday conversations, small talk, general chit-chat, simple questions, and quick calculations.\n"
+                    "8. Set 'provider' to 'NVIDIA' if the user asks for fast, high-performance open-source model execution or asks for Llama/Nemotron/Nvidia models specifically.\n"
+                    "9. Set 'provider' to 'OLLAMA' for standard everyday conversations, small talk, general chit-chat, simple questions, and quick calculations.\n"
                     "Return only the raw JSON."
                 ),
                 messages=[{"role": "user", "content": user_text + skills_help}],
@@ -1363,6 +1373,32 @@ class Brain:
             return self._stream_claude(self.fast_model, system, messages, on_text)
 
     # ------------------------------------------------------------------ #
+    def _stream_nvidia(self, model: str, system: str, messages: list, on_text: Callable[[str], None]) -> str:
+        """Call Nvidia Build stream API."""
+        if not self.nvidia_client:
+            print("[Warning: Nvidia client not configured. Falling back to Claude]")
+            return self._stream_claude(self.fast_model, system, messages, on_text)
+            
+        nvidia_messages = [{"role": "system", "content": system}] + messages
+        full_reply = []
+        try:
+            response = self.nvidia_client.chat.completions.create(
+                model=model,
+                messages=nvidia_messages,
+                stream=True,
+                max_tokens=1024
+            )
+            for chunk in response:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    fragment = chunk.choices[0].delta.content
+                    full_reply.append(fragment)
+                    on_text(fragment)
+            return "".join(full_reply)
+        except Exception as e:
+            print(f"[Nvidia Build failed: {e}. Falling back to Claude]")
+            return self._stream_claude(self.fast_model, system, messages, on_text)
+
+    # ------------------------------------------------------------------ #
     def _stream_gemini(self, model: str, system: str, messages: list, on_text: Callable[[str], None]) -> str:
         """Call Google Gemini stream API."""
         if not self.gemini_client:
@@ -1527,6 +1563,8 @@ class Brain:
             active_model = self.openai_model
         elif provider == "GEMINI":
             active_model = self.gemini_model_name
+        elif provider == "NVIDIA":
+            active_model = self.nvidia_model
             
         print(f"\n[using {provider}: {active_model}]")
 
@@ -1562,6 +1600,8 @@ class Brain:
             reply = self._stream_openai(active_model, system, self.history, on_text)
         elif provider == "GEMINI" and self.gemini_client:
             reply = self._stream_gemini(active_model, system, self.history, on_text)
+        elif provider == "NVIDIA" and self.nvidia_client:
+            reply = self._stream_nvidia(active_model, system, self.history, on_text)
         else:
             reply = self._stream_claude(active_model, system, self.history, on_text, image_data=image_data)
 

@@ -19,12 +19,14 @@ chatgpt_model: "gpt-4o"                        # fast queries / general chat
 gemini_model: "gemini-2.0-pro"                 # massive documents / summaries
 ollama_model: "llama3.1"                     # local model (e.g. llama3.1, qwen2.5)
 ollama_url: "http://localhost:11434"           # local Ollama endpoint
+nvidia_model: "meta/llama-3.1-70b-instruct"    # Nvidia Build model name
 max_history_turns: 12
 
 # ---------------------------------------------------------------- extra keys (optional)
 # Fall back to OS environment variables if left null
 openai_api_key: null
 gemini_api_key: null
+nvidia_api_key: null
 
 # ---------------------------------------------------------------- mouth (cloud)
 # Create a voice at elevenlabs.io and paste its ID here.
