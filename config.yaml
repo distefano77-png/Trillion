@@ -42,3 +42,8 @@ sounddevice_output_device: null
 # Create a Custom Search Engine (CSE): https://programmablesearchengine.google.com/
 google_api_key: null
 google_cse_id: null
+
+# ---------------------------------------------------------------- morning briefing
+briefing_time: null        # e.g. "08:00" for auto morning briefing; null = on-demand only
+briefing_language: "auto"  # "auto", "en", "de", or "it"
+briefing_topics: []        # e.g. ["data center cooling", "heat exchangers"] for news; empty = skip news

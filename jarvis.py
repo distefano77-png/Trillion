@@ -248,6 +248,37 @@ def calendar_watcher_daemon(brain, mouth):
         time.sleep(180)
 
 
+def briefing_daemon(brain, memory, mouth, cfg):
+    """Background daemon to run morning briefing automatically once per day at briefing_time."""
+    import time
+    from datetime import datetime
+    
+    print("[Briefing Guard: Proactive daily morning briefing daemon active.]")
+    already_fired_today = None
+    
+    while True:
+        try:
+            target_time = cfg.get("briefing_time")
+            if target_time:
+                now_dt = datetime.now()
+                current_date = now_dt.strftime("%Y-%m-%d")
+                current_time = now_dt.strftime("%H:%M")
+                
+                if current_time >= target_time and already_fired_today != current_date:
+                    print(f"[Briefing Guard: Triggering morning briefing for {current_date}]")
+                    from brain import build_briefing
+                    briefing_text = build_briefing(brain, memory)
+                    
+                    mouth.feed(briefing_text)
+                    mouth.finish()
+                    
+                    already_fired_today = current_date
+        except Exception as e:
+            print(f"[Briefing Daemon Error: {e}]")
+            
+        time.sleep(30)
+
+
 def main():
     cfg = load_config()
     set_state("loading")
@@ -296,6 +327,8 @@ def main():
     threading.Thread(target=timer_daemon, args=(timers_list, mouth), daemon=True).start()
     # Start proactive background Outlook calendar watcher
     threading.Thread(target=calendar_watcher_daemon, args=(brain, mouth), daemon=True).start()
+    # Start proactive background morning briefing daemon
+    threading.Thread(target=briefing_daemon, args=(brain, memory, mouth, cfg), daemon=True).start()
 
     # Detect the most stable input device on Windows to prevent PortAudio freezes
     device_idx = find_stable_input_device()

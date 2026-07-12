@@ -197,7 +197,7 @@ class Brain:
         Path("documents").mkdir(exist_ok=True)
         Path("documents/research").mkdir(exist_ok=True)
         
-        self.DANGEROUS_TOOLS = {"SYSTEM", "PYTHON", "CREATE_SKILL", "RUN_SKILL", "FILE_AGENT", "UPDATE_PERSONALITY"}
+        self.DANGEROUS_TOOLS = {"SYSTEM", "PYTHON", "CREATE_SKILL", "RUN_SKILL", "FILE_AGENT", "UPDATE_PERSONALITY", "EMAIL_SEND"}
         self._pending_action = None
 
     # ------------------------------------------------------------------ #
@@ -263,8 +263,8 @@ class Brain:
                     "  \"weather_city\": the name of the city if the user is asking about the weather (use 'auto' if they ask for their local/current weather without naming a city), otherwise null,\n"
                     "  \"document_to_read\": the exact name of the file (including extension, e.g. 'recipe.txt') if the user asks to read a specific document. Use 'auto_rag' if they ask a general question about their local files/notes/recipes/knowledge-base without naming a specific single file, otherwise null,\n"
                     "  \"math_expression\": a clean math expression (e.g. 'sqrt(525)*3') if the user asks for math calculations, otherwise null,\n"
-                    "  \"tool_needed\": true if the request requires executing code, launching a local app, checking hardware stats, controlling the desktop, or running system commands, otherwise false,\n"
-                    "  \"tool_type\": \"PYTHON\" or \"SYSTEM\" or \"SYS_INFO\" or \"DESKTOP\" or \"RESEARCH\" or \"FILE_AGENT\" or \"SCRAPE_MEM\" or \"CREATE_SKILL\" or \"RUN_SKILL\" or \"UPDATE_PERSONALITY\" or \"CREATE_RULE\" if tool_needed is true, otherwise null,\n"
+                                      "  \"tool_needed\": true if the request requires executing code, launching a local app, checking hardware stats, controlling the desktop, running system commands, morning/daily briefings, or email triage, otherwise false,\n"
+                    "  \"tool_type\": \"PYTHON\" or \"SYSTEM\" or \"SYS_INFO\" or \"DESKTOP\" or \"RESEARCH\" or \"FILE_AGENT\" or \"SCRAPE_MEM\" or \"CREATE_SKILL\" or \"RUN_SKILL\" or \"UPDATE_PERSONALITY\" or \"CREATE_RULE\" or \"BRIEFING\" or \"EMAIL_TRIAGE\" or \"EMAIL_SEND\" if tool_needed is true, otherwise null,\n"
                     "  \"tool_arg\": argument for the tool if tool_needed is true (Python code string, shell command string, desktop action instruction string, or null),\n"
                     "  \"vision_needed\": true if the user asks you to look at their screen, analyze what they are seeing, debug code on monitor, or see something visual, otherwise false,\n"
                     "  \"loopback_needed\": true if the user asks you to listen to their PC, transcribe what is playing, summarize a video/song/audio currently playing on their computer, or capture computer output sound, otherwise false,\n"
@@ -298,8 +298,11 @@ class Brain:
                     "   - Timer Management: 'timer_list' or 'timer_cancel:timer_identifier'\n"
                     "   - Clipboard: 'clip_read' or 'clip_write:text'\n"
                     "   - Music Play: 'play_song:song_name'\n"
-                    "8. Set 'provider' to 'NVIDIA' if the user asks for fast, high-performance open-source model execution or asks for Llama/Nemotron/Nvidia models specifically.\n"
-                    "9. Set 'provider' to 'OLLAMA' for standard everyday conversations, small talk, general chit-chat, simple questions, and quick calculations.\n"
+                    "8. Set 'tool_needed' to true and 'tool_type' to 'BRIEFING' if the user asks for a morning briefing, daily briefing, what their day looks like, or to be briefed (e.g. 'morning briefing', 'give me my briefing', 'brief me', 'what's my day'). Set 'tool_arg' to null.\n"
+                    "9. Set 'tool_needed' to true and 'tool_type' to 'EMAIL_TRIAGE' if the user asks to triage their inbox, what needs a reply, or for help with emails (e.g. 'triage my inbox', 'what needs a reply', 'help me with email'). Set 'tool_arg' to null.\n"
+                    "10. Set 'tool_needed' to true and 'tool_type' to 'EMAIL_SEND' if the user asks to send a draft email (e.g. 'send the draft to Roman'). Set 'tool_arg' to the name of the recipient.\n"
+                    "11. Set 'provider' to 'NVIDIA' if the user asks for fast, high-performance open-source model execution or asks for Llama/Nemotron/Nvidia models specifically.\n"
+                    "12. Set 'provider' to 'OLLAMA' for standard everyday conversations, small talk, general chit-chat, simple questions, and quick calculations.\n"
                     "Return only the raw JSON."
                 ),
                 messages=[{"role": "user", "content": user_text + skills_help}],
@@ -1281,6 +1284,31 @@ class Brain:
             except Exception as e:
                 return f"Failed to save custom trigger rule: {e}"
 
+        elif tool_type == "EMAIL_SEND":
+            recipient = arg.strip()
+            print(f"[Tool: Sending Outlook draft to: '{recipient}']")
+            try:
+                cmd = (
+                    "$outlook = New-Object -ComObject Outlook.Application; "
+                    "$namespace = $outlook.GetNamespace('MAPI'); "
+                    "$drafts = $namespace.GetDefaultFolder(16); "
+                    f"$item = $drafts.Items | Where-Object {{ $_.To -like '*{recipient}*' -or $_.Subject -like '*{recipient}*' }} | Select-Object -First 1; "
+                    "if ($item) { "
+                    "  $item.Send(); "
+                    "  echo 'Successfully sent Outlook draft.' "
+                    "} else { "
+                    "  echo 'No matching draft found in Outlook Drafts folder.' "
+                    "}"
+                )
+                res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=10)
+                out = res.stdout.strip()
+                if "Successfully sent" in out:
+                    return f"Successfully sent your draft email to '{recipient}'."
+                else:
+                    return f"Failed to send email: {out or 'No matching draft found.'}"
+            except Exception as e:
+                return f"Failed to send email via Outlook: {e}"
+
         return "Error: Unknown tool type."
 
     def _capture_system_audio(self, duration_sec: float = 8.0) -> str:
@@ -1505,7 +1533,7 @@ class Brain:
             self._pending_action = None # Clear it now so we don't get stuck
             
             cleaned = user_text.lower().strip().rstrip(".!?")
-            affirmative_words = {"confirm", "yes", "yes please", "do it", "go ahead", "proceed", "confirmed"}
+            affirmative_words = {"confirm", "yes", "yes please", "do it", "go ahead", "proceed", "confirmed", "send it"}
             
             if cleaned in affirmative_words:
                 print(f"[Confirmation Gate: Approved! Running pending tool: {pending_type}]")
@@ -1568,6 +1596,8 @@ class Brain:
                 desc = f"a file agent organization action: {tool_arg}"
             elif tool_type == "UPDATE_PERSONALITY":
                 desc = "a personality configuration update"
+            elif tool_type == "EMAIL_SEND":
+                desc = f"an email send action: {tool_arg}"
             elif tool_type == "DESKTOP" and tool_arg.lower().startswith("process_kill:"):
                 desc = f"a process termination command: {tool_arg}"
                 
@@ -1575,6 +1605,19 @@ class Brain:
             if on_text:
                 on_text(gate_msg)
             return gate_msg
+
+        # Handle benign morning briefing and email triage early intercepts
+        if tool_needed and tool_type == "BRIEFING":
+            briefing_text = build_briefing(self, self.memory)
+            if on_text:
+                on_text(briefing_text)
+            return briefing_text
+            
+        elif tool_needed and tool_type == "EMAIL_TRIAGE":
+            triage_text = triage_emails(self)
+            if on_text:
+                on_text(triage_text)
+            return triage_text
 
         search_results = ""
         image_data = None
@@ -1697,3 +1740,159 @@ class Brain:
             print("\n[Clipboard: Copying formatted response back to clipboard...]")
             self._run_tool("DESKTOP", f"clip_write:{reply}")
         return reply
+
+
+def build_briefing(brain, memory) -> str:
+    """Gather Outlook calendar, inbox, and optional news headlines, and generate a concise spoken daily summary."""
+    import subprocess
+    import urllib.parse
+    import re
+    print("[Briefing: Collecting calendar, email, and news inputs...]")
+    
+    # (a) Today's Outlook calendar
+    calendar_info = brain._run_tool("DESKTOP", "calendar:today")
+    
+    # (b) Unread/important inbox summary
+    inbox_info = brain._run_tool("DESKTOP", "outlook_read")
+    
+    # (c) Optional news headlines
+    topics = brain.cfg.get("briefing_topics", [])
+    news_info = ""
+    if topics:
+        news_list = []
+        for topic in topics:
+            res = brain._web_search(topic, max_results=2)
+            if res and "No search results" not in res:
+                news_list.append(f"News on '{topic}':\n{res}")
+        if news_list:
+            news_info = "\n\n".join(news_list)
+            
+    # Combine inputs for the LLM
+    prompt_content = (
+        f"CALENDAR DETAILS:\n{calendar_info}\n\n"
+        f"INBOX SUMMARY:\n{inbox_info}\n\n"
+    )
+    if news_info:
+        prompt_content += f"NEWS HEADLINES:\n{news_info}\n\n"
+        
+    language = brain.cfg.get("briefing_language", "auto")
+    if not language:
+        language = "auto"
+        
+    system_prompt = (
+        "You are Trillion, a professional, concise personal voice assistant. "
+        "Synthesize a morning briefing based on the provided calendar, inbox, and news inputs. "
+        "Create a warm, friendly, natural, and concise spoken response (4-8 sentences). "
+        "Do NOT use markdown, lists, headings, asterisks, bullet points, or special formatting. "
+        "Return ONLY the plain spoken text to be read aloud. "
+        f"Generate the response in the language: {language} (if 'auto', default to English, or match the user's primary language)."
+    )
+    
+    try:
+        briefing_text = brain.client.messages.create(
+            model=brain.fast_model,
+            max_tokens=600,
+            system=system_prompt,
+            messages=[{"role": "user", "content": prompt_content}]
+        ).content[0].text.strip()
+        
+        # Clean any accidental markdown formatting
+        briefing_text = re.sub(r'[*#_-]', '', briefing_text)
+        briefing_text = re.sub(r'\s+', ' ', briefing_text)
+        return briefing_text
+    except Exception as e:
+        print(f"[Briefing Error: LLM compilation failed: {e}]")
+        return "I'm sorry, I encountered an error while compiling your morning briefing today."
+
+
+def triage_emails(brain) -> str:
+    """Triage unread emails in Outlook, draft replies, and save them as drafts."""
+    import subprocess
+    import json
+    print("[Triage: Reading unread emails from Outlook inbox...]")
+    try:
+        cmd = (
+            "$outlook = New-Object -ComObject Outlook.Application; "
+            "$namespace = $outlook.GetNamespace('MAPI'); "
+            "$inbox = $namespace.GetDefaultFolder(6); "
+            "$unread = $inbox.Items | Where-Object { $_.UnRead -eq $true } | Select-Object -First 5; "
+            "if ($unread) { "
+            "  $unread | ForEach-Object { $_.SenderName + ' | ' + $_.Subject + ' | ' + $_.Body.Substring(0, [math]::Min(500, $_.Body.Length)) } "
+            "} else { "
+            "  echo 'No unread emails.' "
+            "}"
+        )
+        res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=10)
+        out = res.stdout.strip()
+    except Exception as e:
+        return f"Failed to access Outlook inbox: {e}"
+        
+    if not out or "No unread emails." in out or "Outlook.Application" in out:
+        return "You have no unread emails in your Outlook inbox to triage."
+        
+    system_prompt = (
+        "You are Trillion's email assistant triage agent. Analyze the provided list of unread emails. "
+        "Identify which emails require a reply. For each email requiring a reply, draft a reply "
+        "in the user's voice (warm, professional, concise, matching the language of the incoming email: English, German, or Italian). "
+        "Return a raw JSON list of objects representing the replies to create. Each object must have these keys:\n"
+        "  'recipient': the sender's name or email address of the original email,\n"
+        "  'subject': the reply subject (e.g. 'Re: original subject'),\n"
+        "  'body': the drafted response body text (plain text, use newlines naturally).\n"
+        "If no emails need a reply, return an empty list: []. "
+        "Return ONLY the raw JSON array (no markdown code blocks, no other text)."
+    )
+    
+    try:
+        res_json = brain.client.messages.create(
+            model=brain.fast_model,
+            max_tokens=1500,
+            system=system_prompt,
+            messages=[{"role": "user", "content": f"Unread Emails:\n{out}"}]
+        ).content[0].text.strip()
+        
+        if res_json.startswith("```"):
+            lines = res_json.splitlines()
+            if len(lines) >= 3:
+                res_json = "\n".join(lines[1:-1]).strip()
+        if res_json.startswith("json"):
+            res_json = res_json[4:].strip()
+            
+        drafts = json.loads(res_json)
+    except Exception as e:
+        print(f"[Triage Error: JSON compilation or parsing failed: {e}]")
+        return "I triaged your inbox, but encountered an error processing the reply drafts."
+        
+    if not drafts:
+        return "I scanned your unread emails, and it looks like none of them require an immediate reply."
+        
+    created_recipients = []
+    for d in drafts:
+        recipient = d.get("recipient", "").strip()
+        subject = d.get("subject", "").strip()
+        body = d.get("body", "").strip()
+        if not recipient or not body:
+            continue
+            
+        esc_rec = recipient.replace("'", "''")
+        esc_subj = subject.replace("'", "''")
+        esc_body = body.replace("'", "''")
+        
+        try:
+            cmd = (
+                "$outlook = New-Object -ComObject Outlook.Application; "
+                "$mail = $outlook.CreateItem(0); "
+                f"$mail.To = '{esc_rec}'; "
+                f"$mail.Subject = '{esc_subj}'; "
+                f"$mail.Body = '{esc_body}'; "
+                "$mail.Save();"
+            )
+            subprocess.run(["powershell", "-Command", cmd], capture_output=True, timeout=8)
+            created_recipients.append(recipient)
+        except Exception as e:
+            print(f"[Triage Error: Failed to create draft for {recipient}: {e}]")
+            
+    if not created_recipients:
+        return "I identified emails that need replies, but failed to save drafts to Outlook."
+        
+    recipients_str = ", ".join(created_recipients)
+    return f"Triage complete. I have created {len(created_recipients)} reply drafts for {recipients_str} in your Outlook Drafts folder. They are ready for your review."
