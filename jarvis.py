@@ -153,11 +153,11 @@ def system_guard_daemon(cfg, brain):
                     
             # 2. Check C: Drive space
             res_disk = subprocess.run([
-                "wmic", "logicaldisk", "where", "name='C:'", "get", "freespace"
+                "powershell", "-Command", "(Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\").FreeSpace"
             ], capture_output=True, text=True, timeout=5)
-            lines = [l.strip() for l in res_disk.stdout.splitlines() if l.strip()]
-            if len(lines) > 1:
-                free_bytes = int(lines[1])
+            out = res_disk.stdout.strip()
+            if out:
+                free_bytes = int(out)
                 free_gb = free_bytes / (1024**3)
                 if free_gb < 10.0:
                     print(f"[System Guard Alert: Low disk space on C: ({free_gb:.1f} GB left)]")

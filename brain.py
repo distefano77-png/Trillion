@@ -196,6 +196,9 @@ class Brain:
         # Create local folders if missing
         Path("documents").mkdir(exist_ok=True)
         Path("documents/research").mkdir(exist_ok=True)
+        
+        self.DANGEROUS_TOOLS = {"SYSTEM", "PYTHON", "CREATE_SKILL", "RUN_SKILL", "FILE_AGENT", "UPDATE_PERSONALITY"}
+        self._pending_action = None
 
     # ------------------------------------------------------------------ #
     def _route(self, user_text: str) -> dict:
@@ -358,23 +361,68 @@ class Brain:
 
     # ------------------------------------------------------------------ #
     def _calculate(self, expression: str) -> str:
-        """Safely evaluate simple mathematical expressions locally."""
+        """Safely evaluate simple mathematical expressions locally using AST parsing."""
+        import ast
         import math
-        try:
-            # Clean spaces
-            expr = expression.replace(" ", "")
-            # Only allow digits, standard operators, parentheses, decimal point, and specific safe math names
-            allowed_chars = set("0123456789+-*/().")
-            cleaned_expr = re.sub(r'(sin|cos|tan|sqrt|pi|e|log|exp)', '', expr)
-            if not all(c in allowed_chars for c in cleaned_expr):
-                return "Error: Expression contains unsupported characters or functions."
+        
+        operators = {
+            ast.Add: lambda x, y: x + y,
+            ast.Sub: lambda x, y: x - y,
+            ast.Mult: lambda x, y: x * y,
+            ast.Div: lambda x, y: x / y,
+            ast.Pow: lambda x, y: x ** y,
+            ast.USub: lambda x: -x,
+            ast.UAdd: lambda x: x,
+        }
+        
+        allowed_functions = {
+            "sin": math.sin, "cos": math.cos, "tan": math.tan,
+            "sqrt": math.sqrt, "log": math.log, "exp": math.exp,
+        }
+        allowed_constants = {
+            "pi": math.pi, "e": math.e,
+        }
+        
+        def eval_node(node):
+            if isinstance(node, ast.Expression):
+                return eval_node(node.body)
+            elif isinstance(node, ast.Constant):
+                if isinstance(node.value, (int, float)):
+                    return node.value
+                raise ValueError("Only numeric literals are allowed")
+            elif isinstance(node, ast.Num):
+                return node.n
+            elif isinstance(node, ast.BinOp):
+                left = eval_node(node.left)
+                right = eval_node(node.right)
+                op_type = type(node.op)
+                if op_type in operators:
+                    return operators[op_type](left, right)
+                raise ValueError(f"Unsupported binary operator: {op_type.__name__}")
+            elif isinstance(node, ast.UnaryOp):
+                operand = eval_node(node.operand)
+                op_type = type(node.op)
+                if op_type in operators:
+                    return operators[op_type](operand)
+                raise ValueError(f"Unsupported unary operator: {op_type.__name__}")
+            elif isinstance(node, ast.Name):
+                if node.id in allowed_constants:
+                    return allowed_constants[node.id]
+                raise ValueError(f"Unsupported variable name: {node.id}")
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in allowed_functions:
+                    func = allowed_functions[node.func.id]
+                    if len(node.args) == 1:
+                        val = eval_node(node.args[0])
+                        return func(val)
+                    raise ValueError(f"Function {node.func.id} expects exactly 1 argument")
+                raise ValueError("Unsupported function call")
+            else:
+                raise ValueError(f"Unsupported syntax tree element: {type(node).__name__}")
                 
-            allowed_names = {
-                "sin": math.sin, "cos": math.cos, "tan": math.tan,
-                "sqrt": math.sqrt, "log": math.log, "exp": math.exp,
-                "pi": math.pi, "e": math.e
-            }
-            result = eval(expr, {"__builtins__": None}, allowed_names)
+        try:
+            tree = ast.parse(expression, mode='eval')
+            result = eval_node(tree)
             return f"Result of {expression} is {result}"
         except Exception as e:
             return f"Calculation failed: {e}"
@@ -507,21 +555,21 @@ class Brain:
             free_mem = "Unknown"
             total_mem = "Unknown"
             try:
-                res_cpu = subprocess.run(["wmic", "cpu", "get", "loadpercentage"], capture_output=True, text=True, timeout=5)
-                lines = [l.strip() for l in res_cpu.stdout.splitlines() if l.strip()]
-                if len(lines) > 1:
-                    cpu_load = f"{lines[1]}%"
+                res_cpu = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average"], capture_output=True, text=True, timeout=5)
+                out_cpu = res_cpu.stdout.strip()
+                if out_cpu:
+                    cpu_load = f"{float(out_cpu):.0f}%"
                 
-                res_tot = subprocess.run(["wmic", "ComputerSystem", "get", "TotalPhysicalMemory"], capture_output=True, text=True, timeout=5)
-                lines_tot = [l.strip() for l in res_tot.stdout.splitlines() if l.strip()]
-                if len(lines_tot) > 1:
-                    tot_bytes = int(lines_tot[1])
+                res_tot = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"], capture_output=True, text=True, timeout=5)
+                out_tot = res_tot.stdout.strip()
+                if out_tot:
+                    tot_bytes = int(out_tot)
                     total_mem = f"{tot_bytes / (1024**3):.1f} GB"
                     
-                res_free = subprocess.run(["wmic", "OS", "get", "FreePhysicalMemory"], capture_output=True, text=True, timeout=5)
-                lines_free = [l.strip() for l in res_free.stdout.splitlines() if l.strip()]
-                if len(lines_free) > 1:
-                    free_kb = int(lines_free[1])
+                res_free = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"], capture_output=True, text=True, timeout=5)
+                out_free = res_free.stdout.strip()
+                if out_free:
+                    free_kb = int(out_free)
                     free_mem = f"{free_kb / (1024**2):.1f} GB"
             except Exception as e:
                 print(f"[Tool Error: System Info query failed: {e}]")
@@ -568,14 +616,7 @@ class Brain:
                     match = re.search(r"No module named '([^']+)'", res.stderr)
                     if match:
                         missing_pkg = match.group(1)
-                        print(f"[Self-Healing: Automatically installing missing dependency '{missing_pkg}'...]")
-                        subprocess.run([sys.executable, "-m", "pip", "install", missing_pkg], capture_output=True)
-                        res = subprocess.run(
-                            [sys.executable, "-c", arg],
-                            capture_output=True,
-                            text=True,
-                            timeout=8
-                        )
+                        return f"Error: Python execution failed due to a missing module '{missing_pkg}'. Please install it manually before running this code."
                 
                 output = res.stdout.strip()
                 errors = res.stderr.strip()
@@ -591,11 +632,6 @@ class Brain:
         elif tool_type == "SYSTEM":
             print(f"[Tool: Running Windows System Command: '{arg}']")
             try:
-                blacklist = {"rmdir", "del", "format", "shutdown", "kill", "taskkill"}
-                words = set(re.findall(r'\w+', arg.lower()))
-                if words & blacklist:
-                    return "Error: Command blocked due to security restrictions."
-                
                 res = subprocess.run(
                     arg,
                     shell=True,
@@ -1192,9 +1228,7 @@ class Brain:
                     match = re.search(r"No module named '([^']+)'", res.stderr)
                     if match:
                         missing_pkg = match.group(1)
-                        print(f"[Self-Healing: Automatically installing missing dependency '{missing_pkg}'...]")
-                        subprocess.run([sys.executable, "-m", "pip", "install", missing_pkg], capture_output=True)
-                        res = subprocess.run(["python", file_path], capture_output=True, text=True, timeout=15)
+                        return f"Error: Skill execution failed due to a missing module '{missing_pkg}'. Please install it manually before running this skill."
                 
                 output = res.stdout.strip()
                 if res.stderr.strip():
@@ -1465,6 +1499,28 @@ class Brain:
     def respond(self, user_text: str,
                 on_text: Optional[Callable[[str], None]] = None) -> str:
         """Stream a response. on_text is called with each text fragment."""
+        # Check if there is a pending dangerous tool action waiting for confirmation
+        if self._pending_action:
+            pending_type, pending_arg = self._pending_action
+            self._pending_action = None # Clear it now so we don't get stuck
+            
+            cleaned = user_text.lower().strip().rstrip(".!?")
+            affirmative_words = {"confirm", "yes", "yes please", "do it", "go ahead", "proceed", "confirmed"}
+            
+            if cleaned in affirmative_words:
+                print(f"[Confirmation Gate: Approved! Running pending tool: {pending_type}]")
+                res = self._run_tool(pending_type, pending_arg)
+                if on_text:
+                    on_text(res)
+                return res
+            else:
+                cancel_msg = "Okay, cancelled."
+                if on_text:
+                    on_text(cancel_msg)
+                print("[Confirmation Gate: Cancelled. Processing new input as fresh request.]")
+                fresh_reply = self.respond(user_text, on_text)
+                return cancel_msg + " " + fresh_reply
+
         # Check custom conversational rules first
         text_clean = user_text.lower().strip().rstrip(".!?")
         if text_clean in self.custom_rules:
@@ -1488,6 +1544,37 @@ class Brain:
         tool_needed = route_data.get("tool_needed", False)
         tool_type = route_data.get("tool_type")
         tool_arg = route_data.get("tool_arg")
+
+        # Check for dangerous tool confirmation gate
+        is_dangerous = False
+        if tool_needed and tool_type:
+            if tool_type in self.DANGEROUS_TOOLS:
+                is_dangerous = True
+            elif tool_type == "DESKTOP" and tool_arg and tool_arg.lower().startswith("process_kill:"):
+                is_dangerous = True
+                
+        if is_dangerous:
+            self._pending_action = (tool_type, tool_arg)
+            desc = "a dangerous action"
+            if tool_type == "PYTHON":
+                desc = "a Python script"
+            elif tool_type == "SYSTEM":
+                desc = f"a system command: {tool_arg}"
+            elif tool_type == "CREATE_SKILL":
+                desc = "a new skill creation action"
+            elif tool_type == "RUN_SKILL":
+                desc = f"a custom skill script: {tool_arg}"
+            elif tool_type == "FILE_AGENT":
+                desc = f"a file agent organization action: {tool_arg}"
+            elif tool_type == "UPDATE_PERSONALITY":
+                desc = "a personality configuration update"
+            elif tool_type == "DESKTOP" and tool_arg.lower().startswith("process_kill:"):
+                desc = f"a process termination command: {tool_arg}"
+                
+            gate_msg = f"I'm about to run {desc}. Say confirm to proceed, or cancel."
+            if on_text:
+                on_text(gate_msg)
+            return gate_msg
 
         search_results = ""
         image_data = None

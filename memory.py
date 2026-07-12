@@ -108,7 +108,22 @@ class Memory:
                     ),
                 }],
             )
-            PROFILE_PATH.write_text(result.content[0].text, encoding="utf-8")
+            new_profile = result.content[0].text
+            if new_profile and len(new_profile.strip()) >= 20:
+                import shutil
+                backup_path = Path("memory_store/profile_backup.md")
+                if PROFILE_PATH.exists():
+                    shutil.copy(PROFILE_PATH, backup_path)
+                
+                temp_path = Path("memory_store/profile_temp.md")
+                temp_path.write_text(new_profile, encoding="utf-8")
+                if temp_path.exists():
+                    if PROFILE_PATH.exists():
+                        try:
+                            PROFILE_PATH.unlink()
+                        except Exception:
+                            pass
+                    temp_path.rename(PROFILE_PATH)
         except Exception:
             pass  # never let a memory update block the main assistant execution
 
