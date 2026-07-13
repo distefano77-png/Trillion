@@ -291,6 +291,7 @@ class Brain:
                     "   - Email Compose: 'email:recipient_address|subject_text|body_text'\n"
                     "   - Outlook Inbox summaries: 'outlook_read'\n"
                     "   - Outlook Email Draft compose: 'outlook_draft:recipient|subject|body'\n"
+                    "   - Outlook/Focused window direct writer (pastes/writes text directly to user's active window/compose window): 'outlook_write:text_to_write'\n"
                     "   - Process resource list: 'process_list'\n"
                     "   - Process kill command: 'process_kill:process_name' (e.g. 'process_kill:chrome')\n"
                     "   - Calendar: 'calendar:today'\n"
@@ -883,6 +884,51 @@ class Brain:
                     return f"Created Outlook draft to '{recipient}' with subject '{subject}'."
                 except Exception as e:
                     return f"Failed to compose Outlook draft: {e}"
+                    
+            # K2. Outlook Active Window Writer / Focused Window Paster
+            elif action_lower.startswith("outlook_write:"):
+                try:
+                    text_to_write = action[14:]
+                    esc_text = text_to_write.replace("'", "''")
+                    
+                    cmd = (
+                        "$outlook = New-Object -ComObject Outlook.Application; "
+                        "$mail = $null; "
+                        "try { "
+                        "  if ($outlook.ActiveInspector()) { "
+                        "    $mail = $outlook.ActiveInspector().CurrentItem; "
+                        "  } "
+                        "} catch {} "
+                        "if (-not $mail) { "
+                        "  try { "
+                        "    if ($outlook.ActiveExplorer()) { "
+                        "      $mail = $outlook.ActiveExplorer().ActiveInlineResponse; "
+                        "    } "
+                        "  } catch {} "
+                        "} "
+                        "if ($mail) { "
+                        f"  $mail.Body = '{esc_text}'; "
+                        "  echo 'SUCCESS_OUTLOOK' "
+                        "} else { "
+                        "  echo 'FALLBACK' "
+                        "}"
+                    )
+                    res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=8)
+                    out = res.stdout.strip()
+                    
+                    if "SUCCESS_OUTLOOK" in out:
+                        return "Draft content successfully populated in Outlook."
+                        
+                    fallback_cmd = (
+                        f"Set-Clipboard -Value '{esc_text}'; "
+                        "Start-Sleep -Milliseconds 200; "
+                        "[void] [System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms'); "
+                        "[System.Windows.Forms.SendKeys]::SendWait('^v')"
+                    )
+                    subprocess.run(["powershell", "-Command", fallback_cmd], capture_output=True, timeout=5)
+                    return "Pasted the draft directly into your active window."
+                except Exception as e:
+                    return f"Failed to populate draft: {e}"
                     
             # L. Windows Process Resource Monitor
             elif action_lower == "process_list":
