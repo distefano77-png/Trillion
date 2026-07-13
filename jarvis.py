@@ -102,33 +102,22 @@ def start_orb_server():
 # Device selection logic: selects a stable input device to prevent hangs
 # ---------------------------------------------------------------------------
 def find_stable_input_device() -> Optional[int]:
-    """Find a stable shared-mode input device index on Windows to prevent exclusive microphone locking."""
+    """Find a stable shared-mode input device index on Windows to prevent exclusive microphone locking and sample rate mismatch errors."""
     try:
         devices = sd.query_devices()
         
         # Find Windows audio host API indices
-        wasapi_api_idx = None
         mme_api_idx = None
         ds_api_idx = None
         
         for idx, api in enumerate(sd.query_hostapis()):
             name = api["name"]
-            if "WASAPI" in name:
-                wasapi_api_idx = idx
-            elif "MME" in name:
+            if "MME" in name:
                 mme_api_idx = idx
             elif "DirectSound" in name:
                 ds_api_idx = idx
 
-        # 1. Prefer Logitech Brio on WASAPI (modern shared mode standard)
-        if wasapi_api_idx is not None:
-            for idx, d in enumerate(devices):
-                if d["max_input_channels"] > 0 and d["hostapi"] == wasapi_api_idx:
-                    if "Logitech" in d["name"] or "BRIO" in d["name"]:
-                        print(f"[Sound] Using stable shared WASAPI input device: {d['name']} (Index {idx})")
-                        return idx
-                        
-        # 2. Fallback to Logitech Brio on MME (highly stable legacy shared mode)
+        # 1. Prefer Logitech Brio on MME (supports shared mode AND automatic sample rate conversion to 16000 Hz)
         if mme_api_idx is not None:
             for idx, d in enumerate(devices):
                 if d["max_input_channels"] > 0 and d["hostapi"] == mme_api_idx:
@@ -136,7 +125,7 @@ def find_stable_input_device() -> Optional[int]:
                         print(f"[Sound] Using stable shared MME input device: {d['name']} (Index {idx})")
                         return idx
                         
-        # 3. Fallback to Logitech Brio on DirectSound
+        # 2. Fallback to Logitech Brio on DirectSound (supports shared mode AND automatic sample rate conversion to 16000 Hz)
         if ds_api_idx is not None:
             for idx, d in enumerate(devices):
                 if d["max_input_channels"] > 0 and d["hostapi"] == ds_api_idx:
@@ -144,7 +133,7 @@ def find_stable_input_device() -> Optional[int]:
                         print(f"[Sound] Using stable shared DirectSound input device: {d['name']} (Index {idx})")
                         return idx
 
-        # 4. Fallback to default system input device (shared-mode by default)
+        # 3. Fallback to default system input device (shared-mode by default)
         default_device = sd.default.device[0]
         if default_device is not None and default_device >= 0:
             print(f"[Sound] Using default input device index: {default_device}")
