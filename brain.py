@@ -889,8 +889,9 @@ class Brain:
             elif action_lower.startswith("outlook_write:"):
                 try:
                     text_to_write = action[14:]
-                    esc_text = text_to_write.replace("'", "''")
                     
+                    # Direct Outlook COM injection via PowerShell (run hidden)
+                    esc_text = text_to_write.replace("'", "''")
                     cmd = (
                         "$outlook = New-Object -ComObject Outlook.Application; "
                         "$mail = $null; "
@@ -913,19 +914,59 @@ class Brain:
                         "  echo 'FALLBACK' "
                         "}"
                     )
-                    res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=8)
+                    
+                    CREATE_NO_WINDOW = 0x08000000
+                    res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=8, creationflags=CREATE_NO_WINDOW)
                     out = res.stdout.strip()
                     
                     if "SUCCESS_OUTLOOK" in out:
                         return "Draft content successfully populated in Outlook."
                         
-                    fallback_cmd = (
-                        f"Set-Clipboard -Value '{esc_text}'; "
-                        "Start-Sleep -Milliseconds 200; "
-                        "[void] [System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms'); "
-                        "[System.Windows.Forms.SendKeys]::SendWait('^v')"
-                    )
-                    subprocess.run(["powershell", "-Command", fallback_cmd], capture_output=True, timeout=5)
+                    # Fallback: write to clipboard and paste via ctypes to preserve active window focus
+                    import ctypes
+                    import time
+                    from ctypes import wintypes
+                    
+                    # 1. Set Clipboard Text
+                    CF_UNICODETEXT = 13
+                    GMEM_MOVEABLE = 0x0002
+                    user32 = ctypes.windll.user32
+                    kernel32 = ctypes.windll.kernel32
+                    
+                    if user32.OpenClipboard(None):
+                        try:
+                            user32.EmptyClipboard()
+                            data = text_to_write.encode("utf-16-le") + b"\x00\x00"
+                            h_global = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+                            if h_global:
+                                p_data = kernel32.GlobalLock(h_global)
+                                if p_data:
+                                    try:
+                                        ctypes.memmove(p_data, data, len(data))
+                                    finally:
+                                        kernel32.GlobalUnlock(h_global)
+                                    user32.SetClipboardData(CF_UNICODETEXT, h_global)
+                        finally:
+                            user32.CloseClipboard()
+                            
+                    # 2. Simulate Ctrl+V Keystrokes
+                    time.sleep(0.3)  # Give focus time to settle
+                    VK_CONTROL = 0x11
+                    VK_V = 0x56
+                    KEYEVENTF_KEYUP = 0x0002
+                    
+                    # Press Ctrl
+                    user32.keybd_event(VK_CONTROL, 0, 0, 0)
+                    time.sleep(0.05)
+                    # Press V
+                    user32.keybd_event(VK_V, 0, 0, 0)
+                    time.sleep(0.05)
+                    # Release V
+                    user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+                    time.sleep(0.05)
+                    # Release Ctrl
+                    user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+                    
                     return "Pasted the draft directly into your active window."
                 except Exception as e:
                     return f"Failed to populate draft: {e}"
