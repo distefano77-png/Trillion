@@ -12,6 +12,8 @@ import re
 import asyncio
 import base64
 import json
+import queue
+import threading
 from pathlib import Path
 from typing import Callable, Optional, Dict, Any
 
@@ -87,7 +89,27 @@ class Speaker:
         self.model_id = cfg.get("elevenlabs_model", "eleven_flash_v2_5")
         self.output_device = cfg.get("sounddevice_output_device", None)
         self._buffer = ""
-        self.loop = asyncio.get_event_loop()
+        self._play_lock = threading.Lock()
+        
+        # Async Speech Queue
+        self._speech_queue = queue.Queue()
+        self._speech_thread = threading.Thread(target=self._speech_worker, daemon=True)
+        self._speech_thread.start()
+
+    def _speech_worker(self):
+        while True:
+            sentence = self._speech_queue.get()
+            if sentence is None:
+                break
+            try:
+                self.speak(sentence)
+            except Exception as e:
+                print(f"[Sound Error: Speech worker execution failed: {e}]")
+            finally:
+                self._speech_queue.task_done()
+                if self._speech_queue.empty():
+                    if self.set_state_cb:
+                        self.set_state_cb("idle")
 
     def chime(self):
         """Short audio cue using sounddevice."""
@@ -109,14 +131,21 @@ class Speaker:
             sentence = self._buffer[: match.end()]
             self._buffer = self._buffer[match.end():]
             if sentence.strip():
-                self.speak(sentence.strip())
+                self._speech_queue.put(sentence.strip())
 
     def finish(self):
         if self._buffer.strip():
-            self.speak(self._buffer.strip())
+            self._speech_queue.put(self._buffer.strip())
         self._buffer = ""
+        self._speech_queue.join()
 
     def stop(self):
+        while not self._speech_queue.empty():
+            try:
+                self._speech_queue.get_nowait()
+                self._speech_queue.task_done()
+            except Exception:
+                break
         try:
             sd.stop()
         except Exception:
@@ -193,8 +222,9 @@ class Speaker:
             if self.set_state_cb:
                 self.set_state_cb("speaking")
 
-            sd.play(samples, play_rate, device=self.output_device)
-            sd.wait()
+            with self._play_lock:
+                sd.play(samples, play_rate, device=self.output_device)
+                sd.wait()
         except Exception as e:
             print(f"[Sound Error: MP3 playback failed: {e}]")
 
