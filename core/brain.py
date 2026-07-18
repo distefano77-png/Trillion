@@ -363,22 +363,21 @@ class Brain:
             free_mem = "Unknown"
             total_mem = "Unknown"
             try:
-                res_cpu = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average"], capture_output=True, text=True, timeout=5)
-                out_cpu = res_cpu.stdout.strip()
-                if out_cpu:
-                    cpu_load = f"{float(out_cpu):.0f}%"
-                
-                res_tot = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory"], capture_output=True, text=True, timeout=5)
-                out_tot = res_tot.stdout.strip()
-                if out_tot:
-                    tot_bytes = int(out_tot)
-                    total_mem = f"{tot_bytes / (1024**3):.1f} GB"
+                # Single unified PowerShell command execution to query CPU and memory metrics concurrently
+                cmd = "Write-Output ((Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average); Write-Output ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory); Write-Output ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory)"
+                res = subprocess.run(["powershell", "-Command", cmd], capture_output=True, text=True, timeout=8)
+                lines = [line.strip() for line in res.stdout.strip().splitlines() if line.strip()]
+                if len(lines) >= 3:
+                    cpu_val = lines[0]
+                    tot_val = lines[1]
+                    free_val = lines[2]
                     
-                res_free = subprocess.run(["powershell", "-Command", "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory"], capture_output=True, text=True, timeout=5)
-                out_free = res_free.stdout.strip()
-                if out_free:
-                    free_kb = int(out_free)
-                    free_mem = f"{free_kb / (1024**2):.1f} GB"
+                    if cpu_val:
+                        cpu_load = f"{float(cpu_val):.0f}%"
+                    if tot_val:
+                        total_mem = f"{int(tot_val) / (1024**3):.1f} GB"
+                    if free_val:
+                        free_mem = f"{int(free_val) / (1024**2):.1f} GB"
             except Exception:
                 pass
                 

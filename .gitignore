@@ -1,7 +1,19 @@
+# Ignore Python virtual environment
+venv/
+
+# Ignore compiled python files
 __pycache__/
 *.pyc
-*.zip
-venv/
+
+# Ignore heavy CUDA binary libraries (exceeds GitHub file limits)
 CUDA_Libraries/
-memory_store/chroma/
-documents/screenshot.png
+
+# Ignore system logs
+*.log
+
+# Ignore local Chroma DB memory databases but keep custom response rules
+memory_store/*
+!memory_store/custom_rules.json
+
+# Ignore zip archives
+*.zip
