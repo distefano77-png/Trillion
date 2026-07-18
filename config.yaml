@@ -12,7 +12,7 @@ whisper_model: "distil-large-v3"   # near large-v3 quality, ~2x faster on the 40
 language: null                     # null = autodetect (English / Italian / German)
 
 # ---------------------------------------------------------------- brain (cloud)
-router_model: "claude-haiku-4-5-20251001"      # classifies + updates profile (cheap/fast)
+router_model: "llama3.1"      # classifies + updates profile (cheap/fast)
 fast_model:   "claude-sonnet-4-6"              # everyday conversation
 deep_model:   "claude-opus-4-8"                # analysis, drafting, planning
 chatgpt_model: "gpt-4o"                        # fast queries / general chat
