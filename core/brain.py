@@ -276,7 +276,10 @@ class Brain:
                 {"role": "user", "content": prompt}
             ],
             "stream": False,
-            "options": {"temperature": 0.0}
+            "options": {
+                "temperature": 0.0,
+                "num_ctx": 4096
+            }
         }
         data = json.dumps(payload).encode("utf-8")
         url = f"{self.ollama_url}/api/chat"
@@ -858,7 +861,10 @@ class Brain:
         payload = {
             "model": model,
             "messages": [{"role": "system", "content": system}] + messages,
-            "stream": True
+            "stream": True,
+            "options": {
+                "num_ctx": 4096
+            }
         }
         data = json.dumps(payload).encode("utf-8")
         url = f"{self.ollama_url}/api/chat"
