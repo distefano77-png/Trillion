@@ -296,6 +296,8 @@ async def async_main():
             started_speaking = False
             silence_threshold = 0.01
             silence_duration = 0.8
+            start_time = time.time()
+            max_duration = 30.0
 
             while True:
                 chunk_int16 = await audio_q.get()
@@ -312,6 +314,17 @@ async def async_main():
                     silent_for += elapsed
                     if silent_for >= silence_duration:
                         break
+                else:
+                    # If woke up but no speech started within 4.0 seconds, cancel
+                    if time.time() - start_time > 4.0:
+                        break
+
+                if time.time() - start_time > max_duration:
+                    break
+
+            if not chunks or not started_speaking:
+                set_state("idle")
+                continue
 
             audio = np.concatenate(chunks).flatten()
             text = await loop.run_in_executor(None, lambda: ears.transcribe(audio))
@@ -327,6 +340,13 @@ async def async_main():
             mouth.finish()
             set_state("idle")
             print(f"Jarvis: {reply}\n")
+
+            # Flush any audio accumulated in the queue while Jarvis was speaking
+            while not audio_q.empty():
+                try:
+                    audio_q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
 
 
 if __name__ == "__main__":
