@@ -12,7 +12,9 @@ whisper_model: "distil-large-v3"   # near large-v3 quality, ~2x faster on the 40
 language: null                     # null = autodetect (English / Italian / German)
 
 # ---------------------------------------------------------------- brain (cloud)
-router_model: "llama3.1"      # classifies + updates profile (cheap/fast)
+router_model: "qwen2.5:14b"      # local Ollama intent classifier (Qwen 2.5 14B)
+use_openai_realtime: false      # set to true to stream voice directly using OpenAI Realtime WebSockets
+openai_realtime_model: "gpt-4o-realtime-preview-2024-10-01"
 fast_model:   "claude-sonnet-4-6"              # everyday conversation
 deep_model:   "claude-opus-4-8"                # analysis, drafting, planning
 chatgpt_model: "gpt-4o"                        # fast queries / general chat
