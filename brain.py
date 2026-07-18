@@ -250,10 +250,7 @@ class Brain:
                 names = ", ".join(self.skills_registry.keys())
                 skills_help = f"\n- Custom skills currently registered: {names}. If the user asks to run or execute one of these custom skills, set 'tool_needed' to true, 'tool_type' to 'RUN_SKILL', and 'tool_arg' to the skill name."
 
-            result = self.client.messages.create(
-                model=self.router_model,
-                max_tokens=350,
-                system=(
+            system_prompt = (
                     "Classify the user's voice assistant utterance. Response must be a raw JSON object with the following fields:\n"
                     "{\n"
                     "  \"route\": \"SIMPLE\" or \"DEEP\" or \"MASSIVE_DOC\",\n"
@@ -305,10 +302,27 @@ class Brain:
                     "11. Set 'provider' to 'NVIDIA' if the user asks for fast, high-performance open-source model execution or asks for Llama/Nemotron/Nvidia models specifically.\n"
                     "12. Set 'provider' to 'OLLAMA' for standard everyday conversations, small talk, general chit-chat, simple questions, and quick calculations.\n"
                     "Return only the raw JSON."
-                ),
-                messages=[{"role": "user", "content": user_text + skills_help}],
-            )
-            raw_text = result.content[0].text.strip()
+                )
+            
+            # Check if we should classify using local Ollama model (Option A)
+            use_ollama_router = False
+            if "ollama" in self.router_model.lower() or self.router_model in {"llama3.1", "qwen2.5", "qwen2.5:3b", "qwen2.5:7b", "llama3.1:8b"}:
+                use_ollama_router = True
+                
+            if use_ollama_router:
+                raw_text = self._call_ollama_nonstream(
+                    model=self.ollama_model if self.router_model.lower() == "ollama" else self.router_model,
+                    system=system_prompt,
+                    prompt=user_text + skills_help
+                ).strip()
+            else:
+                result = self.client.messages.create(
+                    model=self.router_model,
+                    max_tokens=350,
+                    system=system_prompt,
+                    messages=[{"role": "user", "content": user_text + skills_help}],
+                )
+                raw_text = result.content[0].text.strip()
             
             # Strip markdown json block delimiters if present
             if raw_text.startswith("```"):
@@ -1609,6 +1623,35 @@ class Brain:
         except Exception as e:
             print(f"[Ollama local stream failed: {e}. Falling back to Claude]")
             return self._stream_claude(self.fast_model, system, messages, on_text)
+
+    # ------------------------------------------------------------------ #
+    def _call_ollama_nonstream(self, model: str, system: str, prompt: str) -> str:
+        """Call local Ollama non-streaming API for simple tasks like intent classification."""
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt}
+            ],
+            "stream": False,
+            "options": {
+                "temperature": 0.0
+            }
+        }
+        data = json.dumps(payload).encode("utf-8")
+        url = f"{self.ollama_url}/api/chat"
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10) as response:
+                res = json.loads(response.read().decode("utf-8"))
+                return res["message"]["content"]
+        except Exception as e:
+            print(f"[Ollama local non-stream failed: {e}]")
+            raise e
 
     # ------------------------------------------------------------------ #
     def respond(self, user_text: str,
